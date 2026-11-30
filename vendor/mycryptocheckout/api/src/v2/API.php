@@ -430,7 +430,11 @@ abstract class API
 					$this->account()->set_data( $new_account_data )
 						->save();
 					$this->account_data_updated();
-				break;
+					break;
+				case 'payment_confirmations':
+					// Post-completion confirmation tracking notices from the API server.
+					do_action( 'mycryptocheckout_payment_confirmations', $message );
+					break;
 				default:
 					throw new Exception( sprintf( 'Unknown message type: %s', $message->type ) );
 					break;

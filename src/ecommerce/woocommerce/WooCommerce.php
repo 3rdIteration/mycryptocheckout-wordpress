@@ -37,6 +37,7 @@ class WooCommerce
 		$this->add_action( 'mycryptocheckout_hourly' );
 		$this->add_action( 'mycryptocheckout_cancel_payment' );
 		$this->add_action( 'mycryptocheckout_complete_payment' );
+		$this->add_action( 'mycryptocheckout_payment_confirmations' );
 		$this->add_filter( 'mycryptocheckout_generate_payment_from_order', 10, 2 );
 		$this->add_action( 'mycryptocheckout_set_order_payment_id', 10, 2 );
 		//$this->add_action( 'before_woocommerce_pay' );
@@ -224,6 +225,72 @@ class WooCommerce
 	}
 
 	/**
+		@brief		mycryptocheckout_payment_confirmations
+		@details	Stores the confirmation status in order meta, shown in the
+				admin-only MyCryptoCheckout details block. No order notes are
+				created — customers are not spammed with confirmation chatter.
+				Any status note left by an older version is deleted.
+	**/
+	public function mycryptocheckout_payment_confirmations( $message )
+	{
+		if ( ! function_exists( 'wc_get_order' ) || ! function_exists( 'wc_get_orders' ) )
+			return;
+
+		$payment_id = isset( $message->payment->payment_id ) ? absint( $message->payment->payment_id ) : 0;
+		if ( ! $payment_id )
+			return;
+
+		$orders = wc_get_orders( array( 'meta_key' => '_mcc_payment_id', 'meta_value' => $payment_id, 'limit' => 1 ) );
+		if ( ! count( $orders ) )
+			return;
+		$order = $orders[0];
+
+		$state = isset( $message->conf_state ) ? sanitize_text_field( $message->conf_state ) : 'pending';
+		$confs = isset( $message->conf_count ) ? absint( $message->conf_count ) : 0;
+		$target = isset( $message->conf_target ) ? absint( $message->conf_target ) : 0;
+
+		$order->update_meta_data( '_mcc_conf_state', $state );
+		$order->update_meta_data( '_mcc_conf_count', $confs );
+		$order->update_meta_data( '_mcc_conf_target', $target );
+		// Not _mcc_confirmations: that holds the confirmations *required*, read when the payment is (re)sent.
+
+		// Older versions wrote a status note; remove it and its pointer.
+		$note_id = absint( $order->get_meta( '_mcc_conf_note_id', true ) );
+		if ( $note_id )
+		{
+			$existing = get_comment( $note_id );
+			if ( $existing && (int) $existing->comment_post_ID === (int) $order->get_id() )
+				wp_delete_comment( $note_id, true );
+			$order->delete_meta_data( '_mcc_conf_note_id' );
+		}
+
+		$order->save();
+	}
+
+	/**
+		@brief		Confirmation status text for the admin details block.
+		@returns	HTML string or empty string when no status is known.
+	**/
+	public static function confirmation_status_html( $order )
+	{
+		$state = $order->get_meta( '_mcc_conf_state' );
+		if ( ! $state )
+			return '';
+
+		$confs = absint( $order->get_meta( '_mcc_conf_count' ) );
+		$target = absint( $order->get_meta( '_mcc_conf_target' ) );
+
+		if ( $state == 'replaced' )
+			$text = __( '⚠ MyCryptoCheckout WARNING: the payment transaction was replaced or cancelled — this payment did not stick.', 'mycryptocheckout' );
+		elseif ( $state == 'final' )
+			$text = sprintf( __( '✓ MyCryptoCheckout: payment fully confirmed (%d confirmations).', 'mycryptocheckout' ), $confs );
+		else
+			$text = sprintf( __( 'MyCryptoCheckout: %1$d/%2$d confirmations — awaiting network confirmations.', 'mycryptocheckout' ), $confs, $target );
+
+		return sprintf( '<p class="form-field form-field-wide">%s</p>', esc_html( $text ) );
+	}
+
+	/**
 		@brief		Overwrite the payment data with the data from WC.
 		@details	This overrides the payment generation code from vendor/mycryptocheckout/api/src/v2/wordpress/Payments.php since WC now stores its postmeta in a separate table.
 		@since		2023-11-12 18:36:37
@@ -363,6 +430,9 @@ class WooCommerce
 				)
 			);
 		}
+
+		// Confirmation status (admin-only; never an order note).
+		$r .= static::confirmation_status_html( $order );
 
 		echo $r;	// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- needs to output real html
 	}
