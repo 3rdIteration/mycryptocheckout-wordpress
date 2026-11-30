@@ -61,8 +61,9 @@ class Easy_Digital_Downloads
             $payment_key = urldecode( sanitize_text_field( wp_unslash( $_GET['payment_key'] ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Verified by context.
 		} else if ( $session ) {
 			$payment_key = $session['purchase_key'];
-		} elseif ( $edd_receipt_args['payment_key'] ) {
-			$payment_key = $edd_receipt_args['payment_key'];
+		} elseif ( is_array( $p3 ) && ! empty( $p3['payment_key'] ) ) {
+			// $p3 is the shortcode's attributes. This used to read an undefined variable.
+			$payment_key = $p3['payment_key'];
 		}
 
 		// No key found
@@ -72,10 +73,13 @@ class Easy_Digital_Downloads
 		$payment_id    = edd_get_purchase_id_by_key( $payment_key );
 
 		$purchase = edd_get_payment( $payment_id );
+		if ( ! $purchase )
+			return $output;
 		$gateway = $purchase->gateway;
 
+		// Returning nothing here used to blank the receipt of every non-crypto purchase.
 		if ( $gateway != 'mycryptocheckout' )
-			return;
+			return $output;
 
 		MyCryptoCheckout()->enqueue_web3_js();
 		MyCryptoCheckout()->enqueue_js();

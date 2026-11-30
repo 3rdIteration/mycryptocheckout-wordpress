@@ -22,6 +22,58 @@ class API
 	}
 
 	/**
+		@brief		Let the plugin react to new account data (enabling / disabling wallets).
+		@since		2026-11-30
+	**/
+	public function account_data_updated()
+	{
+		do_action( 'mycryptocheckout_account_data_updated', $this->account() );
+	}
+
+	/**
+		@brief		Return the API url.
+		@details	Priority: the MYCRYPTOCHECKOUT_API_URL constant, then the API endpoint setting.
+		@since		2026-11-30
+	**/
+	public static function get_api_url()
+	{
+		if ( defined( 'MYCRYPTOCHECKOUT_API_URL' ) )
+			return MYCRYPTOCHECKOUT_API_URL;
+		$url = trim( (string) MyCryptoCheckout()->get_site_option( 'api_url' ) );
+		if ( $url == '' )
+			return '';
+		return trailingslashit( $url );
+	}
+
+	/**
+		@brief		Return the IPs allowed to send us messages: the constant plus the API endpoint setting.
+		@since		2026-11-30
+	**/
+	public function get_allowed_callback_ips()
+	{
+		$ips = parent::get_allowed_callback_ips();
+		$setting = MyCryptoCheckout()->get_site_option( 'api_callback_ips' );
+		if ( $setting === false || $setting === null )
+			$setting = '127.0.0.1, ::1';
+		foreach( preg_split( '/[\s,]+/', (string) $setting ) as $ip )
+			if ( filter_var( $ip, FILTER_VALIDATE_IP ) )
+				$ips []= $ip;
+		return array_values( array_unique( $ips ) );
+	}
+
+	/**
+		@brief		Return the full URL for this API call, or throw if no endpoint is configured.
+		@since		2026-11-30
+	**/
+	public function get_api_call_url( $url )
+	{
+		$base = static::get_api_url();
+		if ( $base == '' )
+			throw new Exception( 'No API endpoint is configured. Set one in the MyCryptoCheckout API endpoint settings.' );
+		return $base . $url;
+	}
+
+	/**
 		@brief		Delete this data from persistent storage.
 		@since		2018-10-14 15:09:47
 	**/
@@ -113,7 +165,7 @@ class API
 	**/
 	public function send_get( $url )
 	{
-		$url = sprintf( '%s%s', static::get_api_url(), $url );
+		$url = $this->get_api_call_url( $url );
 		$r = wp_remote_get( $url, static::get_wp_remote_args() );
 		return $this->parse_response( $r );
 	}
@@ -124,7 +176,7 @@ class API
 	**/
 	public function send_post( $url, $data )
 	{
-		$url = sprintf( '%s%s', static::get_api_url(), $url );
+		$url = $this->get_api_call_url( $url );
 		$data = ( array ) $data ;		// Allow for CURL to serialize.
 		$r = wp_remote_post( $url, static::get_wp_remote_args( [
 			'body' => $data,

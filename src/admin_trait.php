@@ -138,7 +138,7 @@ trait admin_trait
 					}
 				}
 				else
-					$r .= $this->error_message_box()->_( __( 'Error refreshing your account data. Is your site password protected? Do you have coming soon / maintenance mode enabled? A firewall blocking api.mycryptocheckout.com?', 'mycryptocheckout' ) );
+					$r .= $this->error_message_box()->_( __( 'Error refreshing your account data. Is the API endpoint running and reachable? Is your site password protected, or in coming soon / maintenance mode? Is the API server\'s IP in the allowed callback IPs? Enable debug mode in the global settings to see details.', 'mycryptocheckout' ) );
 			}
 		}
 
@@ -215,39 +215,10 @@ trait admin_trait
 		$row->th( 'key' )->text( __( 'Account data refreshed', 'mycryptocheckout' ) );
 		$row->td( 'details' )->text( static::wordpress_ago( $account->data->updated ) );
 
-		if ( $account->has_license() )
-		{
-			$row = $table->head()->row();
-			$text =  __( 'Your license expires', 'mycryptocheckout' );
-			$row->th( 'key' )->text( $text );
-			$time = $account->get_license_valid_until();
-			$text = sprintf( '%s (%s)',
-				$this->local_date( $time ),
-				human_time_diff( $time )
-			);
-			$row->td( 'details' )->text( $text );
-		}
-		else
-		{
-		}
-
 		$row = $table->head()->row();
-		if ( $account->has_license() )
-			$text =  __( 'Extend your license', 'mycryptocheckout' );
-		else
-			$text =  __( 'Purchase a license for unlimited payments', 'mycryptocheckout' );
-		$row->th( 'key' )->text( $text );
-		$url = $this->api()->get_purchase_url();
-		$text = $account->has_license() ? __( 'Extend my license', 'mycryptocheckout' ) : __( 'Add an unlimited license to my cart', 'mycryptocheckout' );
-		$url = sprintf( '<a href="%s">%s</a> &rArr;',
-			$url,
-			$text
-		);
-		$row->td( 'details' )->text( $url );
-
-		$row = $table->head()->row();
-		$row->th( 'key' )->text( __( 'Payments remaining this month', 'mycryptocheckout' ) );
-		$row->td( 'details' )->text( $account->get_payments_left_text() );
+		$row->th( 'key' )->text( __( 'API endpoint', 'mycryptocheckout' ) );
+		$api_url = $this->api()->get_api_url();
+		$row->td( 'details' )->text( $api_url != '' ? esc_html( $api_url ) : esc_html__( 'Not configured', 'mycryptocheckout' ) );
 
 		$row = $table->head()->row();
 		$row->th( 'key' )->text( __( 'Payments processed', 'mycryptocheckout' ) );
@@ -1058,12 +1029,6 @@ trait admin_trait
 		$test_communication = $form->secondary_button( 'test_communication' )
 			->value( __( 'Test communication', 'mycryptocheckout' ) );
 
-		$form->markup( 'm_show_expired_license_notifications' )
-			->p(  __( 'Make all expired license notifications appear again.', 'mycryptocheckout' ) );
-
-		$show_expired_license_notifications = $form->secondary_button( 'show_expired_license_notifications' )
-			->value( __( 'Reset expired license notifications', 'mycryptocheckout' ) );
-
 		if ( $form->is_posting() )
 		{
 			// Verify Nonce.
@@ -1082,21 +1047,23 @@ trait admin_trait
 
 			if ( $test_communication->pressed() )
 			{
-				$result = $this->api()->test_communication();
-				if ( $result->result == 'ok' )
-					// Translators: %s is the success message. Usually just the domain name.
-					$r .= $this->info_message_box()->_( __( 'Success! %s', 'mycryptocheckout' ), $result->message );
-				else
+				// An unreachable endpoint used to throw here and break the whole admin page.
+				try
+				{
+					$result = $this->api()->test_communication();
+					$message = isset( $result->message ) ? esc_html( $result->message ) : '';
+					if ( isset( $result->result ) && $result->result == 'ok' )
+						// Translators: %s is the success message. Usually just the domain name.
+						$r .= $this->info_message_box()->_( __( 'Success! %s', 'mycryptocheckout' ), $message );
+					else
+						// Translators: %s is the error message.
+						$r .= $this->error_message_box()->_( __( 'Communications failure: %s', 'mycryptocheckout' ), $message );
+				}
+				catch ( \Exception $e )
+				{
 					// Translators: %s is the error message.
-					$r .= $this->error_message_box()->_( __( 'Communications failure: %s', 'mycryptocheckout' ),
-						$result->message
-					);
-			}
-
-			if ( $show_expired_license_notifications->pressed() )
-			{
-				$this->update_site_option( 'expired_license_nag_dismissals', [] );
-				$r .= $this->info_message_box()->_( __( 'Notifications reset! The next time your account is refreshed, you might see an expired license notification. ', 'mycryptocheckout' ) );
+					$r .= $this->error_message_box()->_( __( 'Communications failure: %s', 'mycryptocheckout' ), esc_html( $e->getMessage() ) );
+				}
 			}
 
 			echo $r;		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped earlier
@@ -1179,8 +1146,192 @@ trait admin_trait
 		// Sort the wallets.
 		$this->add_action( 'wp_ajax_mycryptocheckout_sort_wallets' );
 
-		// Display the expired warning?
-		$this->expired_license()->show();
+		// Disable wallets whose currencies the API endpoint no longer offers.
+		$this->add_action( 'mycryptocheckout_account_data_updated', 'sync_wallets_with_api_currencies' );
+	}
+
+	/**
+		@brief		Show and save the API endpoint settings.
+		@since		2026-11-30
+	**/
+	public function admin_api_endpoint()
+	{
+		$form = $this->form();
+		$form->id( 'api_endpoint' );
+		$r = '';
+
+		$fs = $form->fieldset( 'fs_api_endpoint' );
+		$fs->legend->label( __( 'API endpoint', 'mycryptocheckout' ) );
+
+		$fs->markup( 'm_api_endpoint' )
+			->p( __( 'The API server that watches the blockchains for your payments, such as a self-hosted MyCryptoCheckout API server running on this machine. After saving, the account data is refreshed from the new endpoint.', 'mycryptocheckout' ) );
+
+		$constant = defined( 'MYCRYPTOCHECKOUT_API_URL' );
+
+		$api_url = $fs->text( 'api_url' )
+			->description( $constant
+				? __( 'Set by the MYCRYPTOCHECKOUT_API_URL constant in wp-config.php, which overrides this setting.', 'mycryptocheckout' )
+				: __( 'For example http://127.0.0.1:8787/v2/', 'mycryptocheckout' ) )
+			->label( __( 'API endpoint URL', 'mycryptocheckout' ) )
+			->size( 64 )
+			->trim()
+			->value( $constant ? MYCRYPTOCHECKOUT_API_URL : $this->get_site_option( 'api_url' ) );
+		if ( $constant )
+			$api_url->readonly();
+
+		$callback_ips = $this->get_site_option( 'api_callback_ips' );
+		if ( $callback_ips === false || $callback_ips === null )
+			$callback_ips = '127.0.0.1, ::1';
+		$api_callback_ips = $fs->text( 'api_callback_ips' )
+			->description( __( 'Comma separated IP addresses that the API server sends payment updates from. Messages from any other address are rejected. If the API server runs on this machine and reaches the site through 127.0.0.1, the default is correct.', 'mycryptocheckout' ) )
+			->label( __( 'Allowed callback IPs', 'mycryptocheckout' ) )
+			->size( 64 )
+			->trim()
+			->value( $callback_ips );
+
+		$save = $form->primary_button( 'save' )
+			->value( __( 'Save and refresh account', 'mycryptocheckout' ) );
+
+		if ( $form->is_posting() )
+		{
+			if ( ! isset( $_POST['mcc_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['mcc_nonce'] ) ), 'mcc_save_api_endpoint' ) ) {
+				wp_die( esc_html__( 'Security check failed. Please reload the page and try again.', 'mycryptocheckout' ) );
+			}
+
+			$form->post();
+			$form->use_post_values();
+
+			$errors = [];
+
+			if ( ! $constant )
+			{
+				$new_url = trim( (string) $api_url->get_filtered_post_value() );
+				if ( $new_url != '' && ! wp_http_validate_url( $new_url ) && ! preg_match( '#^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/#i', $new_url ) )
+					$errors []= __( 'The API endpoint URL is not a valid http(s) URL.', 'mycryptocheckout' );
+				else
+					$this->update_site_option( 'api_url', esc_url_raw( $new_url, [ 'http', 'https' ] ) );
+			}
+
+			$ips = [];
+			foreach( preg_split( '/[\s,]+/', (string) $api_callback_ips->get_filtered_post_value() ) as $ip )
+			{
+				if ( $ip == '' )
+					continue;
+				if ( filter_var( $ip, FILTER_VALIDATE_IP ) )
+					$ips []= $ip;
+				else
+					// Translators: %s is an invalid IP address.
+					$errors []= sprintf( __( '%s is not a valid IP address and was ignored.', 'mycryptocheckout' ), $ip );
+			}
+			$this->update_site_option( 'api_callback_ips', implode( ', ', array_unique( $ips ) ) );
+
+			foreach( $errors as $error )
+				$r .= $this->error_message_box()->_( esc_html( $error ) );
+
+			if ( $this->api()->get_api_url() != '' )
+			{
+				if ( $this->mycryptocheckout_retrieve_account() )
+					$r .= $this->info_message_box()->_( __( 'Settings saved and account data refreshed from the API endpoint.', 'mycryptocheckout' ) );
+				else
+					$r .= $this->error_message_box()->_( __( 'Settings saved, but the account data could not be refreshed. Check that the API server is running, that its callback_url points at this site, and that its IP is in the allowed callback IPs. Enable debug mode in the global settings to see details.', 'mycryptocheckout' ) );
+			}
+			else
+				$r .= $this->info_message_box()->_( __( 'Settings saved.', 'mycryptocheckout' ) );
+
+			echo $r;		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped earlier
+			$_POST = [];
+			$function = __FUNCTION__;
+			echo $this->$function();		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped earlier
+			return;
+		}
+
+		// Show what the endpoint offers.
+		$account = $this->api()->account();
+		$table = $this->table();
+		$table->caption()->text( __( 'Currencies offered by the API endpoint', 'mycryptocheckout' ) );
+		$row = $table->head()->row();
+		$row->th( 'currency' )->text( __( 'Currency', 'mycryptocheckout' ) );
+		$row->th( 'wallets' )->text( __( 'Your wallets', 'mycryptocheckout' ) );
+
+		$offered = $account->is_valid() ? (array) $account->get_currency_data() : [];
+		$wallets = $this->wallets();
+		$by_currency = [];
+		foreach( $wallets as $wallet )
+			$by_currency[ $wallet->get_currency_id() ][] = $wallet;
+
+		foreach( $offered as $currency_id => $currency_data )
+		{
+			$row = $table->body()->row();
+			$name = isset( $currency_data->name ) ? $currency_data->name : $currency_id;
+			$row->td( 'currency' )->text( esc_html( sprintf( '%s (%s)', $name, $currency_id ) ) );
+			$count = isset( $by_currency[ $currency_id ] ) ? count( $by_currency[ $currency_id ] ) : 0;
+			$row->td( 'wallets' )->text( esc_html( $count ) );
+		}
+		if ( count( $offered ) < 1 )
+		{
+			$row = $table->body()->row();
+			$row->td( 'currency' )->colspan( 2 )->text( esc_html__( 'None. Save a working API endpoint to load its currencies.', 'mycryptocheckout' ) );
+		}
+
+		$unavailable = [];
+		foreach( $by_currency as $currency_id => $currency_wallets )
+			if ( ! isset( $offered[ $currency_id ] ) )
+				$unavailable []= $currency_id;
+
+		$r .= $table;
+
+		if ( count( $unavailable ) > 0 && count( $offered ) > 0 )
+			$r .= $this->info_message_box()->_( esc_html( sprintf(
+				// Translators: %s is a list of currency IDs.
+				__( 'Wallets for these currencies are disabled because the API endpoint does not offer them: %s. They are re-enabled automatically if the endpoint starts offering them again.', 'mycryptocheckout' ),
+				implode( ', ', $unavailable )
+			) ) );
+
+		$r .= $form->open_tag();
+		$r .= wp_nonce_field( 'mcc_save_api_endpoint', 'mcc_nonce', true, false );
+		$r .= $form->display_form_table();
+		$r .= $form->close_tag();
+
+		echo $r;		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped earlier
+	}
+
+	/**
+		@brief		Disable wallets for currencies the API endpoint does not offer, and re-enable them when it does.
+		@details	Only wallets disabled by this method are re-enabled; wallets the admin disabled stay disabled.
+		@since		2026-11-30
+	**/
+	public function sync_wallets_with_api_currencies()
+	{
+		$account = $this->api()->account();
+		if ( ! $account->is_valid() )
+			return;
+		$offered = (array) $account->get_currency_data();
+		// An empty currency list is more likely a broken endpoint than a deliberate choice. Leave the wallets alone.
+		if ( count( $offered ) < 1 )
+			return;
+
+		$wallets = $this->wallets();
+		$changed = false;
+		foreach( $wallets as $wallet )
+		{
+			$available = isset( $offered[ $wallet->get_currency_id() ] );
+			if ( ! $available && $wallet->enabled )
+			{
+				$wallet->enabled = false;
+				$wallet->set( 'disabled_by_api', true );
+				$changed = true;
+				$this->debug( 'Disabling %s wallet %s: not offered by the API endpoint.', $wallet->get_currency_id(), $wallet->get_address() );
+			}
+			elseif ( $available && ! $wallet->enabled && $wallet->get( 'disabled_by_api' ) )
+			{
+				$wallet->enabled = true;
+				$wallet->set( 'disabled_by_api', false );
+				$changed = true;
+				$this->debug( 'Re-enabling %s wallet %s: offered by the API endpoint again.', $wallet->get_currency_id(), $wallet->get_address() );
+			}
+		}
+		if ( $changed )
+			$wallets->save();
 	}
 
 	/**

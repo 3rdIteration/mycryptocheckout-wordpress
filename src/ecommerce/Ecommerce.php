@@ -34,16 +34,33 @@ class Ecommerce
 			}
 		}
 
-		// Find the payment with this ID.
-		global $wpdb;
-		$query = $wpdb->prepare( "SELECT `post_id` FROM %i WHERE `meta_key` = '_mcc_payment_id' AND `meta_value` = %d",
-			[ $wpdb->postmeta, $payment->payment_id ],
-		);
-		$results = $wpdb->get_col( $query ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery -- Query is prepared above; direct query is necessary.
-		foreach( $results as $order_id )
+		// Find the orders with this payment ID.
+		foreach( static::find_orders_by_mcc_payment_id( $payment->payment_id ) as $order_id )
 			$function( $action, $order_id );
 
 		if ( $switched_blog > 0 )
 			restore_current_blog();
+	}
+
+	/**
+		@brief		Return the IDs of orders whose _mcc_payment_id meta has this value.
+		@details	Looks in postmeta (EDD, and WooCommerce with legacy order storage) and in WooCommerce's HPOS order
+					meta table. Searching only postmeta meant payments for HPOS orders were never marked complete.
+		@since		2026-11-30
+	**/
+	public static function find_orders_by_mcc_payment_id( $payment_id )
+	{
+		global $wpdb;
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- prepared, and no API exists for this lookup.
+		$results = $wpdb->get_col( $wpdb->prepare( "SELECT `post_id` FROM %i WHERE `meta_key` = '_mcc_payment_id' AND `meta_value` = %s",
+			$wpdb->postmeta, (string) $payment_id ) );
+
+		$hpos_table = $wpdb->prefix . 'wc_orders_meta';
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $hpos_table ) ) === $hpos_table )
+			$results = array_merge( $results, $wpdb->get_col( $wpdb->prepare( "SELECT `order_id` FROM %i WHERE `meta_key` = '_mcc_payment_id' AND `meta_value` = %s",
+				$hpos_table, (string) $payment_id ) ) );
+		// phpcs:enable
+
+		return array_values( array_unique( array_map( 'intval', $results ) ) );
 	}
 }

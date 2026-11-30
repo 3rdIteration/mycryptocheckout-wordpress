@@ -104,7 +104,7 @@ abstract class Account
 	{
 		if ( ! $this->is_valid() )
 			return 0;
-		return intval( $this->data->payments_left );
+		return PHP_INT_MAX;		// No license tier.
 	}
 
 	/**
@@ -181,7 +181,7 @@ abstract class Account
 	**/
 	public function has_license()
 	{
-		return $this->data->license_valid;
+		return true;		// No license tier.
 	}
 
 	/**
@@ -210,10 +210,7 @@ abstract class Account
 				throw new Exception( 'The account is locked, probably due to a payment not being able to be send to the API server. The account will unlock upon next contact with the API server.' );
 		}
 
-		// The account needs payments available.
-		if ( ! $this->has_payments_left() )
-			throw new Exception( 'Your account does not have any payments left this month. Either wait until next month or purchase an unlimited license using the link on your MyCryptoCheckout settings account page.' );
-
+		// There is no license tier with a self-hosted API: payments are unlimited.
 		return true;
 	}
 
@@ -355,6 +352,9 @@ abstract class Account
 		$result = MyCryptoCheckout()->api()->send_post( 'account/retrieve', $client_account_data );
 		if ( ! $result )
 			throw new Exception( 'No valid answer from the API server.' );
+		// Without this check, a failed retrieval looked like a success because the old account data was still valid.
+		if ( isset( $result->result ) && $result->result != 'ok' )
+			throw new Exception( isset( $result->message ) ? $result->message : 'The API server refused the account retrieval.' );
 		return $result;
 	}
 

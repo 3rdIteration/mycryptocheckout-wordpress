@@ -9,6 +9,7 @@ Plugin URI:			https://mycryptocheckout.com
 Text Domain:		mycryptocheckout
 Domain Path:		/lang
 Version:			2.172
+Update URI:			false
 WC tested up to:	10.8.1
 License:			GPLv3
 */

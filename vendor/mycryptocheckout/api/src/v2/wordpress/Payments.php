@@ -194,6 +194,11 @@ class Payments
 			$wpdb->postmeta
 		);
 		$results = $wpdb->get_col( $query );
+		// WooCommerce HPOS orders keep their meta in a separate table.
+		$hpos_table = $wpdb->prefix . 'wc_orders_meta';
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $hpos_table ) ) === $hpos_table )
+			$results = array_merge( $results, $wpdb->get_col( "SELECT `order_id` FROM `" . esc_sql( $hpos_table ) . "` WHERE `meta_key` = '_mcc_payment_id' AND `meta_value` = '0'" ) );
+		$results = array_values( array_unique( array_map( 'intval', $results ) ) );
 		if ( count( $results ) < 1 )
 			return;
 		$this->api()->debug( 'Unsent payments: %s', implode( ', ', $results ) );

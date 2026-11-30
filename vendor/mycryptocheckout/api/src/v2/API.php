@@ -24,7 +24,7 @@ abstract class API
 		@brief		The API server address.
 		@since		2017-12-11 14:07:24
 	**/
-	public static $api_url = 'https://api.mycryptocheckout.com/v2/';
+	public static $api_url = '';
 
 	/**
 		@brief		Return the account component.
@@ -229,11 +229,38 @@ abstract class API
 			$this->process_messages( $json );
 			$this->json_reply( [ 'result' => 'ok' ] );
 		}
-		catch ( api\Exception $e )
+		catch ( \Exception $e )
 		{
-			$this->debug( 'API failure: %s', $e->get_message() );
-			$this->json_reply( [ 'result' => 'fail', 'message' => $e->get_message() ] );
+			// This used to catch the non-existent class api\Exception, so failures fell through to a normal page render
+			// and the API server never saw why a message was rejected.
+			$this->debug( 'API failure: %s', $e->getMessage() );
+			$this->json_reply( [ 'result' => 'fail', 'message' => $e->getMessage() ] );
 		}
+	}
+
+	/**
+		@brief		Called after new account data has been stored.
+		@details	Override to react to changes, such as currencies being added or removed by the API server.
+		@since		2026-11-30
+	**/
+	public function account_data_updated()
+	{
+	}
+
+	/**
+		@brief		Return the IP addresses allowed to send messages to us.
+		@details	The old hosted API server's addresses are deliberately not included: that server is gone and its IPs
+					could be reassigned to anyone.
+		@since		2026-11-30
+	**/
+	public function get_allowed_callback_ips()
+	{
+		$ips = defined( 'MYCRYPTOCHECKOUT_ALLOWED_PRIVATE_API_IPS' )
+			? MYCRYPTOCHECKOUT_ALLOWED_PRIVATE_API_IPS
+			: [];
+		if ( ! is_array( $ips ) )
+			$ips = [];
+		return $ips;
 	}
 
 	/**
@@ -304,10 +331,10 @@ abstract class API
 	**/
 	public function process_messages( $json )
 	{
-		// Only accept messages from the MCC API server.
-		$allowed_ips = [ '136.144.254.215', '2a01:7c8:d008:e:5054:ff:fe62:ede3' ];
+		// Only accept messages from the configured API server.
+		$allowed_ips = $this->get_allowed_callback_ips();
 
-		$remote_ip = $_SERVER['REMOTE_ADDR'];
+		$remote_ip = isset( $_SERVER['REMOTE_ADDR'] ) ? $_SERVER['REMOTE_ADDR'] : '';
 
 		// Some hosts add a Cloudflare header with the visitor's real IP, which is what we need to check.
 		if ( isset( $_SERVER[ 'HTTP_CF_CONNECTING_IP' ] ) )
@@ -324,30 +351,26 @@ abstract class API
 			}
 		}
 
-		$allowed_private_ips = defined( 'MYCRYPTOCHECKOUT_ALLOWED_PRIVATE_API_IPS' )
-			? MYCRYPTOCHECKOUT_ALLOWED_PRIVATE_API_IPS
-			: [];
-
-		if ( ! is_array( $allowed_private_ips ) )
-			$allowed_private_ips = [];
-
 		if ( ! in_array( $remote_ip, $allowed_ips, true ) )
-		{
-			if ( ! in_array( $remote_ip, $allowed_private_ips, true ) )
-				throw new Exception( 'Invalid origin IP: ' . $remote_ip );
-		}
+			throw new Exception( 'Invalid origin IP: ' . $remote_ip );
 
 		// This must be an array.
-		if ( ! is_array( $json->messages ) )
+		if ( ! isset( $json->messages ) || ! is_array( $json->messages ) )
 			return $this->debug( 'JSON does not contain a messages array.' );
 
 		// First check for a retrieve_account message.
 		foreach( $json->messages as $message )
 		{
+			if ( ! is_object( $message ) || ! isset( $message->type ) )
+				throw new Exception( 'Malformed message.' );
 			if ( $message->type != 'retrieve_account' )
 				continue;
+			if ( ! isset( $message->retrieve_key ) || ! is_string( $message->retrieve_key ) )
+				throw new Exception( 'Missing retrieve key.' );
 			if ( ! $this->account()->is_retrieve_key_valid( $message->retrieve_key ) )
-				throw new Exception( sprintf( 'Retrieve keys do not match: %s.', $message->retrieve_key ) );
+				throw new Exception( 'Retrieve keys do not match.' );
+			// The key is single use.
+			$this->delete_data( 'account_retrieve_key' );
 			// Everything looks good to go.
 			$new_account_data = $this->sanitize_account_data_for_storage( $message->account );
 			$this->debug( 'Setting new account data: %d bytes plain, %s bytes compressed',
@@ -356,6 +379,7 @@ abstract class API
 			);
 			$this->account()->set_data( $new_account_data )
 				->save();
+			$this->account_data_updated();
 		}
 
 		$account = $this->account();
@@ -363,8 +387,8 @@ abstract class API
 			return $this->debug( 'No account data found. Ignoring messages.' );
 
 		// Check that the domain key matches ours.
-		if ( $account->get_domain_key() != $json->mycryptocheckout )
-			return $this->debug( 'Invalid domain key received.' );
+		if ( ! is_string( $json->mycryptocheckout ) || ! hash_equals( (string) $account->get_domain_key(), $json->mycryptocheckout ) )
+			throw new Exception( 'Invalid domain key received.' );
 
 		// Handle the messages, one by one.
 		foreach( $json->messages as $message )
@@ -401,9 +425,11 @@ abstract class API
 					$this->json_reply( [ 'result' => 'ok', 'message' => date( 'Y-m-d H:i:s' ) ] );
 				break;
 				case 'update_account':
-					// Save our new account data.
+					// Save our new account data, through the account object so the in-memory copy matches what is stored.
 					$new_account_data = $this->sanitize_account_data_for_storage( $message->account );
-					$this->save_data( 'account_data', wp_json_encode( $new_account_data ) );
+					$this->account()->set_data( $new_account_data )
+						->save();
+					$this->account_data_updated();
 				break;
 				default:
 					throw new Exception( sprintf( 'Unknown message type: %s', $message->type ) );

@@ -125,7 +125,12 @@ class Wallet
 		$r = [];
 
 		if ( ! $this->enabled )
-			$r []= __( 'This wallet is disabled.', 'mycryptocheckout' );
+		{
+			if ( $this->get( 'disabled_by_api' ) )
+				$r []= __( 'This wallet is disabled because the API endpoint does not offer this currency.', 'mycryptocheckout' );
+			else
+				$r []= __( 'This wallet is disabled.', 'mycryptocheckout' );
+		}
 
 		if ( $this->label != '' )
 			$r []= $this->label;

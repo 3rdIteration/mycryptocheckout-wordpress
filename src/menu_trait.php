@@ -94,6 +94,14 @@ trait menu_trait
 			->name( __( 'Account', 'mycryptocheckout' ) )
 			->sort_order( 10 );
 
+		$tabs->tab( 'api_endpoint' )
+			->callback_this( 'admin_api_endpoint' )
+			// Tab heading
+			->heading( __( 'MyCryptoCheckout API Endpoint', 'mycryptocheckout' ) )
+			// Name of tab
+			->name( __( 'API Endpoint', 'mycryptocheckout' ) )
+			->sort_order( 15 );
+
 		$tabs->tab( 'donations' )
 			->callback_this( 'admin_donations' )
 			// Tab heading

@@ -21,7 +21,7 @@ abstract class Payments
 		if ( ! property_exists( $json, 'payment_id' ) )
 		{
 			$this->api()->debug( $json );
-			throw new Exception( 'No payment ID received from the server.' );
+			throw new Exception( 'No payment ID received from the server.' . ( isset( $json->message ) ? ' ' . $json->message : '' ) );
 		}
 		return $json->payment_id;
 	}
